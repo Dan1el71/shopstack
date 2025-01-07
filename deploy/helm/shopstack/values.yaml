@@ -1,0 +1,142 @@
+# Minimal production chart for the stateless Shopstack services.
+#
+# Stateful dependencies (MySQL, Kafka, Redis) are intentionally not bundled:
+# point SPRING_DATASOURCE_URL / SPRING_KAFKA_BOOTSTRAP_SERVERS / Redis host at
+# managed services. Each Java deployment reads a Kubernetes Secret through
+# envFrom; the chart never stores credentials in values.
+#
+# Secret contract (keys are environment variable names):
+#   server secret:       DB_USERNAME, DB_PASSWORD, JWT_SECRET, REDIS_PASSWORD
+#                        (or SPRING_DATASOURCE_USERNAME / SPRING_DATASOURCE_PASSWORD)
+#   payment secret:      DB_USERNAME, DB_PASSWORD, STRIPE_API_KEY,
+#                        STRIPE_WEBHOOK_SECRET
+#   notification secret: DB_USERNAME, DB_PASSWORD, MAIL_USERNAME, MAIL_PASSWORD
+#
+# The UI image is a complete edge: its Nginx proxies /api/ to the core service,
+# /api/webhooks/stripe and /payment-api/ to the payment service. The Ingress
+# therefore only routes the public host to the UI service.
+
+nameOverride: ""
+fullnameOverride: ""
+
+global:
+  imageRegistry: ghcr.io/shopstack
+  imageTag: "1.0.0"
+  imagePullSecrets: []
+
+secrets:
+  serverExistingSecret: shopstack-server-secrets
+  paymentExistingSecret: shopstack-payment-secrets
+  notificationExistingSecret: shopstack-notification-secrets
+
+server:
+  replicas: 2
+  image:
+    repository: shopstack-server
+    tag: ""
+  service:
+    type: ClusterIP
+    port: 8081
+  env:
+    SPRING_PROFILES_ACTIVE: prod
+    SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/shopstack?useSSL=false&allowPublicKeyRetrieval=true
+    SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    SPRING_KAFKA_CONSUMER_GROUP_ID: main-server
+    SPRING_KAFKA_CONSUMER_AUTO_OFFSET_RESET: earliest
+    SPRING_KAFKA_CONSUMER_PROPERTIES_SPRING_JSON_TRUSTED_PACKAGES: com.shopstack.kafka.events
+    SPRING_DATA_REDIS_HOST: redis
+    SPRING_DATA_REDIS_PORT: "6379"
+    APP_CORS_ALLOWED_ORIGINS: https://shopstack.example.com
+    ORDER_EXPIRY_ENABLED: "true"
+    ORDER_EXPIRY_TIMEOUT: PT15M
+  resources:
+    requests:
+      cpu: 200m
+      memory: 384Mi
+    limits:
+      cpu: "1"
+      memory: 768Mi
+
+payment:
+  replicas: 2
+  image:
+    repository: shopstack-payment-service
+    tag: ""
+  service:
+    type: ClusterIP
+    port: 8082
+  env:
+    SPRING_PROFILES_ACTIVE: prod
+    SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/shopstack_payment_service?useSSL=false&allowPublicKeyRetrieval=true
+    SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    SPRING_KAFKA_CONSUMER_GROUP_ID: payment-service
+    SPRING_KAFKA_CONSUMER_AUTO_OFFSET_RESET: earliest
+    SPRING_KAFKA_CONSUMER_PROPERTIES_SPRING_JSON_TRUSTED_PACKAGES: com.shopstack.kafka.events
+    REFUND_RECONCILE_ENABLED: "true"
+    REFUND_RECONCILE_MAX_ATTEMPTS: "8"
+  resources:
+    requests:
+      cpu: 150m
+      memory: 384Mi
+    limits:
+      cpu: 750m
+      memory: 768Mi
+
+notification:
+  replicas: 2
+  image:
+    repository: shopstack-notification-service
+    tag: ""
+  service:
+    type: ClusterIP
+    port: 8083
+  env:
+    SPRING_PROFILES_ACTIVE: prod
+    SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/shopstack_notification_service?useSSL=false&allowPublicKeyRetrieval=true
+    SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    SPRING_KAFKA_CONSUMER_GROUP_ID: notification-service
+    SPRING_KAFKA_CONSUMER_AUTO_OFFSET_RESET: earliest
+    SPRING_KAFKA_CONSUMER_PROPERTIES_SPRING_JSON_TRUSTED_PACKAGES: com.shopstack.kafka.events
+    SPRING_MAIL_HOST: smtp.example.com
+    SPRING_MAIL_PORT: "587"
+    SPRING_MAIL_PROPERTIES_MAIL_SMTP_AUTH: "true"
+    SPRING_MAIL_PROPERTIES_MAIL_SMTP_STARTTLS_ENABLE: "true"
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+ui:
+  replicas: 2
+  image:
+    repository: shopstack-ui
+    tag: ""
+  service:
+    type: ClusterIP
+    port: 8080
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 250m
+      memory: 192Mi
+
+ingress:
+  enabled: true
+  className: nginx
+  annotations: {}
+  host: shopstack.example.com
+  tls:
+    enabled: false
+    secretName: shopstack-tls
+
+podAnnotations: {}
+podSecurityContext:
+  fsGroup: 1001
+nodeSelector: {}
+tolerations: []
+affinity: {}
