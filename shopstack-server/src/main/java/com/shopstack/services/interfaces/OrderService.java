@@ -1,0 +1,36 @@
+package com.shopstack.services.interfaces;
+
+import com.shopstack.model.dto.CheckoutRequestDTO;
+import com.shopstack.model.dto.OrderWithPaymentDTO;
+import com.shopstack.model.dto.PaginatedDTO;
+
+/**
+ * Interface for order service.
+ */
+public interface OrderService {
+    /**
+     * Places a new order from the authenticated user's cart.
+     *
+     * @param request        is the checkout request.
+     * @param idempotencyKey is the client key used to deduplicate retries.
+     *
+     * @return the new or previously created order's ID.
+     */
+    Long placeOrder(final CheckoutRequestDTO request, final String idempotencyKey);
+
+    /**
+     * Cancels an unpaid order and releases its stock reservation.
+     *
+     * @param orderId is the order's ID.
+     */
+    void cancelOrder(final Long orderId);
+
+    /**
+     * Gets all orders for the current user with their payment information.
+     *
+     * @param page page number
+     * @param size page size
+     * @return paginated orders with payments.
+     */
+    PaginatedDTO<OrderWithPaymentDTO> getUserOrders(int page, int size);
+}
