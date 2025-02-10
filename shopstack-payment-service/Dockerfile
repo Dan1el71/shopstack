@@ -1,0 +1,34 @@
+FROM maven:3.9-eclipse-temurin-21 AS build
+
+WORKDIR /shopstack-payment-service
+
+COPY pom.xml .
+RUN mvn -B dependency:go-offline
+
+COPY src /shopstack-payment-service/src
+RUN mvn -B package -DskipTests
+
+FROM eclipse-temurin:21-jre
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 1001 shopstack \
+    && useradd --uid 1001 --gid shopstack --home-dir /app --shell /usr/sbin/nologin --no-create-home shopstack \
+    && mkdir -p /app \
+    && chown shopstack:shopstack /app
+
+WORKDIR /app
+
+COPY --from=build --chown=shopstack:shopstack /shopstack-payment-service/target/*.jar /app/app.jar
+
+ENV JAVA_OPTS="-XX:MaxRAMPercentage=75.0 -XX:+UseG1GC -XX:+ExitOnOutOfMemoryError -Djava.security.egd=file:/dev/./urandom"
+
+USER shopstack
+
+EXPOSE 8082
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=45s --retries=3 \
+    CMD curl -fsS http://localhost:8082/actuator/health || exit 1
+
+ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS -jar /app/app.jar"]
