@@ -1,0 +1,308 @@
+# Required environment variables (no defaults - the stack refuses to start without them):
+#   JWT_SECRET     - HS256 signing secret for the shopstack-server JWT tokens
+#   REDIS_PASSWORD - password required by the Redis cache
+#   STRIPE_API_KEY - Stripe secret key used by payment-service
+#   MAIL_USERNAME  - SMTP account used by notification-service
+#   MAIL_PASSWORD  - SMTP password/app-password used by notification-service
+# Copy .env.example to .env in this directory and fill it in, or export the
+# variables in your shell before running `docker compose up`.
+
+services:
+  nginx:
+    image: nginx:alpine
+    container_name: nginx
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - shopstack-server
+      - payment-service
+      - notification-service
+      - shopstack-ui
+    networks:
+      - shopstack-network
+    restart: unless-stopped
+
+  kafka:
+    image: apache/kafka:4.1.1
+    container_name: kafka
+    ports:
+      - "9092:9092"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+    networks:
+      - shopstack-network
+
+  mysql:
+    image: mysql:8.0
+    container_name: mysql
+    ports:
+      - "3306:3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: "${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD is required}"
+    volumes:
+      - ./mysql-init:/docker-entrypoint-initdb.d
+      - mysql-data:/var/lib/mysql
+    networks:
+      - shopstack-network
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: redis
+    # Never publish Redis publicly: bind it to loopback and require a password
+    # even for clients on the Compose network.
+    ports:
+      - "127.0.0.1:6379:6379"
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?REDIS_PASSWORD is required}"]
+    environment:
+      - REDIS_PASSWORD=${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+    networks:
+      - shopstack-network
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=$$REDIS_PASSWORD redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  shopstack-server:
+    build:
+      context: ..
+      dockerfile: shopstack-server/Dockerfile.dev
+    container_name: shopstack-server
+    expose:
+      - "8081"
+    volumes:
+      - ../shopstack-server/src:/workspace/shopstack-server/src
+      - ../shopstack-server/target:/workspace/shopstack-server/target
+      - ../shopstack-shared/src:/workspace/shopstack-shared/src
+      - maven-cache:/root/.m2
+    environment:
+      - SPRING_PROFILES_ACTIVE=dev
+      - SPRING_DEVTOOLS_RESTART_ENABLED=true
+      - SPRING_DEVTOOLS_LIVERELOAD_ENABLED=true
+      # Database
+      - SPRING_DATASOURCE_URL=jdbc:mysql://mysql:3306/shopstack?useSSL=false&allowPublicKeyRetrieval=true
+      - SPRING_DATASOURCE_USERNAME=root
+      - SPRING_DATASOURCE_PASSWORD=${MYSQL_ROOT_PASSWORD}
+      - SPRING_JPA_HIBERNATE_DDL_AUTO=validate
+      - SPRING_FLYWAY_ENABLED=true
+      - SPRING_FLYWAY_LOCATIONS=classpath:db/migration
+      # Swagger
+      - SPRINGDOC_SWAGGER_UI_TAGS_SORTER=alpha
+      # JWT
+      - JWT_SECRET=${JWT_SECRET:?JWT_SECRET is required}
+      # Kafka
+      - SPRING_KAFKA_BOOTSTRAP_SERVERS=kafka:9092
+      - SPRING_KAFKA_CONSUMER_GROUP_ID=main-server
+      - SPRING_KAFKA_CONSUMER_AUTO_OFFSET_RESET=earliest
+      - SPRING_KAFKA_CONSUMER_PROPERTIES_SPRING_JSON_TRUSTED_PACKAGES=com.shopstack.kafka.events
+      # Redis
+      - SPRING_DATA_REDIS_HOST=redis
+      - SPRING_DATA_REDIS_PORT=6379
+      - SPRING_DATA_REDIS_PASSWORD=${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+      - REDIS_PASSWORD=${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+      # CORS
+      - APP_CORS_ALLOWED_ORIGINS=http://localhost:8080,http://host.docker.internal:8080
+      # Auth cookies are Secure when served over HTTPS
+      - AUTH_COOKIE_SECURE=${AUTH_COOKIE_SECURE:-false}
+    depends_on:
+      mysql:
+        condition: service_healthy
+      kafka:
+        condition: service_started
+      redis:
+        condition: service_healthy
+    networks:
+      - shopstack-network
+
+  payment-service:
+    build:
+      context: ..
+      dockerfile: shopstack-payment-service/Dockerfile.dev
+    container_name: payment-service
+    expose:
+      - "8082"
+    volumes:
+      - ../shopstack-payment-service/src:/workspace/shopstack-payment-service/src
+      - ../shopstack-payment-service/target:/workspace/shopstack-payment-service/target
+      - ../shopstack-shared/src:/workspace/shopstack-shared/src
+      - maven-cache:/root/.m2
+    environment:
+      - SPRING_PROFILES_ACTIVE=dev
+      - SPRING_DEVTOOLS_RESTART_ENABLED=true
+      - SPRING_DEVTOOLS_LIVERELOAD_ENABLED=true
+      # Database
+      - SPRING_DATASOURCE_URL=jdbc:mysql://mysql:3306/shopstack_payment_service?useSSL=false&allowPublicKeyRetrieval=true
+      - SPRING_DATASOURCE_USERNAME=root
+      - SPRING_DATASOURCE_PASSWORD=${MYSQL_ROOT_PASSWORD}
+      - SPRING_JPA_HIBERNATE_DDL_AUTO=validate
+      - SPRING_FLYWAY_ENABLED=true
+      - SPRING_FLYWAY_LOCATIONS=classpath:db/migration
+      # Swagger
+      - SPRINGDOC_SWAGGER_UI_TAGS_SORTER=alpha
+      # Kafka
+      - SPRING_KAFKA_BOOTSTRAP_SERVERS=kafka:9092
+      - SPRING_KAFKA_CONSUMER_GROUP_ID=payment-service
+      - SPRING_KAFKA_CONSUMER_AUTO_OFFSET_RESET=earliest
+      - SPRING_KAFKA_CONSUMER_KEY_DESERIALIZER=org.apache.kafka.common.serialization.StringDeserializer
+      - SPRING_KAFKA_CONSUMER_VALUE_DESERIALIZER=org.springframework.kafka.support.serializer.JsonDeserializer
+      - SPRING_KAFKA_CONSUMER_PROPERTIES_SPRING_JSON_TRUSTED_PACKAGES=com.shopstack.kafka.events
+      - SPRING_KAFKA_CONSUMER_PROPERTIES_SPRING_JSON_TYPE_MAPPING=PaymentRequestedEvent:com.shopstack.kafka.events.PaymentRequestedEvent,ReturnRefundRequestedEvent:com.shopstack.kafka.events.ReturnRefundRequestedEvent
+      - SPRING_KAFKA_PRODUCER_KEY_SERIALIZER=org.apache.kafka.common.serialization.StringSerializer
+      - SPRING_KAFKA_PRODUCER_VALUE_SERIALIZER=org.springframework.kafka.support.serializer.JsonSerializer
+      # Stripe
+      - STRIPE_API_KEY=${STRIPE_API_KEY:?STRIPE_API_KEY is required}
+      - STRIPE_WEBHOOK_SECRET=${STRIPE_WEBHOOK_SECRET:-}
+    depends_on:
+      mysql:
+        condition: service_healthy
+      kafka:
+        condition: service_started
+    networks:
+      - shopstack-network
+
+  notification-service:
+    build:
+      context: ..
+      dockerfile: shopstack-notification-service/Dockerfile.dev
+    container_name: notification-service
+    expose:
+      - "8083"
+    volumes:
+      - ../shopstack-notification-service/src:/workspace/shopstack-notification-service/src
+      - ../shopstack-notification-service/target:/workspace/shopstack-notification-service/target
+      - ../shopstack-shared/src:/workspace/shopstack-shared/src
+      - maven-cache:/root/.m2
+    environment:
+      - SPRING_PROFILES_ACTIVE=dev
+      - SPRING_DEVTOOLS_RESTART_ENABLED=true
+      - SPRING_DEVTOOLS_LIVERELOAD_ENABLED=true
+      # Database
+      - SPRING_DATASOURCE_URL=jdbc:mysql://mysql:3306/shopstack_notification_service?useSSL=false&allowPublicKeyRetrieval=true
+      - SPRING_DATASOURCE_USERNAME=root
+      - SPRING_DATASOURCE_PASSWORD=${MYSQL_ROOT_PASSWORD}
+      - SPRING_JPA_HIBERNATE_DDL_AUTO=validate
+      - SPRING_FLYWAY_ENABLED=true
+      - SPRING_FLYWAY_LOCATIONS=classpath:db/migration
+      # Swagger
+      - SPRINGDOC_SWAGGER_UI_TAGS_SORTER=alpha
+      # Kafka
+      - SPRING_KAFKA_BOOTSTRAP_SERVERS=kafka:9092
+      - SPRING_KAFKA_CONSUMER_GROUP_ID=notification-service
+      - SPRING_KAFKA_CONSUMER_AUTO_OFFSET_RESET=earliest
+      - SPRING_KAFKA_CONSUMER_PROPERTIES_SPRING_JSON_TRUSTED_PACKAGES=com.shopstack.kafka.events
+      # Mail
+      - SPRING_MAIL_HOST=smtp.gmail.com
+      - SPRING_MAIL_PORT=587
+      - MAIL_USERNAME=${MAIL_USERNAME:?MAIL_USERNAME is required}
+      - MAIL_PASSWORD=${MAIL_PASSWORD:?MAIL_PASSWORD is required}
+      - SPRING_MAIL_PROPERTIES_MAIL_SMTP_AUTH=true
+      - SPRING_MAIL_PROPERTIES_MAIL_SMTP_STARTTLS_ENABLE=true
+    depends_on:
+      kafka:
+        condition: service_started
+    networks:
+      - shopstack-network
+
+  shopstack-ui:
+    build:
+      context: ../shopstack-ui
+      dockerfile: Dockerfile.dev
+    container_name: shopstack-ui
+    expose:
+      - "8080"
+    volumes:
+      - ../shopstack-ui/src:/app/src
+      - ../shopstack-ui/public:/app/public
+      - ../shopstack-ui/index.html:/app/index.html
+      - /app/node_modules
+    environment:
+      # Same-origin: the shared Nginx on port 80 routes /api/ to the core, so the
+      # bundle must not hard-code localhost. The Vite dev server proxies the same
+      # paths when it is opened directly on :8080.
+      - VITE_API_BASE_URL=
+      - VITE_DEV_CORE_URL=http://shopstack-server:8081
+      - VITE_DEV_PAYMENT_URL=http://payment-service:8082
+      - CHOKIDAR_USEPOLLING=true
+    depends_on:
+      - shopstack-server
+    networks:
+      - shopstack-network
+
+  # Self-contained production image: it serves the SPA and proxies /api/ itself.
+  # Start it with `docker compose --profile standalone-ui up shopstack-ui-standalone`.
+  shopstack-ui-standalone:
+    profiles: ["standalone-ui"]
+    build:
+      context: ../shopstack-ui
+      dockerfile: Dockerfile
+    container_name: shopstack-ui-standalone
+    ports:
+      - "8080:8080"
+    environment:
+      - CORE_UPSTREAM=shopstack-server:8081
+      - PAYMENT_UPSTREAM=payment-service:8082
+    depends_on:
+      - shopstack-server
+      - payment-service
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - shopstack-network
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: prometheus
+    profiles: ["monitoring"]
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+    networks:
+      - shopstack-network
+
+  grafana:
+    image: grafana/grafana:11.4.0
+    container_name: grafana
+    profiles: ["monitoring"]
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_AUTH_ANONYMOUS_ENABLED=true
+      - GF_AUTH_ANONYMOUS_ORG_ROLE=Admin
+      - GF_USERS_DEFAULT_THEME=light
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+    depends_on:
+      - prometheus
+    networks:
+      - shopstack-network
+
+networks:
+  shopstack-network:
+    driver: bridge
+
+volumes:
+  mysql-data:
+  maven-cache:
