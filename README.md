@@ -1,0 +1,326 @@
+# Shopstack
+
+[English](README.md) · [Español](README.es.md)
+
+An e-commerce platform built as microservices: a Spring Boot core (catalogue, users, cart, orders),
+a payment service backed by Stripe, a notification service, and a React storefront. Services talk
+over Kafka, persist to MySQL and cache in Redis; the development stack runs behind Nginx. Prices,
+orders and payments use a single currency, the euro (EUR), and checkout totals are calculated by
+the server.
+
+## Contents
+
+- [What it does](#what-it-does)
+- [Architecture](#architecture)
+- [Services](#services)
+- [Currency and checkout](#currency-and-checkout)
+- [Quick start](#quick-start)
+- [Local development](#local-development)
+- [Container images](#container-images)
+- [Testing](#testing)
+- [Tech stack](#tech-stack)
+- [Repository layout](#repository-layout)
+- [Architecture decisions](#architecture-decisions)
+- [Security notes](#security-notes)
+- [Known limitations](#known-limitations)
+- [License](#license)
+
+## What it does
+
+**Storefront**
+
+- Catalogue with categories, photos and search.
+- Cart and server-priced checkout for signed-in customers.
+- Order history and order status, with EUR amounts.
+- Account registration, sign-in and refresh-token rotation.
+- Interface translations in English (`ENG`), Romanian (`RO`) and Russian (`RU`), plus a light/dark theme.
+
+**Sellers and staff**
+
+- Product management: create, edit and delete a seller's own products.
+- Order visibility for the seller's products.
+- Payment status per order.
+
+**Platform**
+
+- Single currency EUR end to end: product display, order totals, Stripe charges and e-mails.
+- Stripe payment intents with an idempotency key per attempt.
+- Transactional outbox with an atomic claim, so payment and notification events survive crashes
+  and concurrent publishers do not send the same event twice.
+- Email notifications through SMTP (a logging seam in local development).
+
+## Architecture
+
+```mermaid
+flowchart LR
+    UI["React storefront (Vite)"] --> Nginx["Nginx"]
+    Nginx --> Server["shopstack-server :8081"]
+    Nginx --> Payment["payment-service :8082"]
+    Nginx --> Notify["notification-service :8083"]
+    Server --> MySQL[("MySQL")]
+    Payment --> MySQL
+    Notify --> MySQL
+    Server --> Redis[("Redis")]
+    Server --> Kafka[("Kafka")]
+    Payment --> Kafka
+    Kafka --> Notify
+    Payment --> Stripe["Stripe API"]
+    Notify --> SMTP["SMTP"]
+```
+
+A request enters through Nginx, which routes `/api/` calls to the core service and keeps the
+storefront behind the same origin. The core service handles authentication with signed JWTs and
+rotating refresh tokens. Checkout is server-side: the browser sends only product ids and quantities,
+and the core service reloads the cart, locks the products, recalculates every amount in euro and
+persists the order. Payment and notification work is asynchronous, with Kafka carrying domain events
+and MySQL holding an outbox so a crash cannot lose a payment event.
+
+## Services
+
+| Service | Port | Responsibility |
+|---|---|---|
+| `shopstack-server` | 8081 | Users, authentication, products, categories, cart, orders |
+| `shopstack-payment-service` | 8082 | Stripe payment intents, payment state, idempotency |
+| `shopstack-notification-service` | 8083 | Email notifications from order and payment events |
+| `shopstack-ui` | 8080 (nginx) | React storefront with Vite |
+
+Infrastructure: MySQL 8, Kafka (KRaft), Redis 7 and Nginx, all defined in
+`development/docker-compose.yml`.
+
+## Currency and checkout
+
+- **One currency.** EUR is the only currency accepted, stored, charged and formatted. There is no
+  alternate currency path in the code or configuration.
+- **Exact money.** Catalogue and cart prices are `BigDecimal` in Java and `DECIMAL(19,2)` in MySQL
+  (`V9__money_and_order_idempotency.sql` converts the historical `DOUBLE` columns), so no binary
+  floating point error ever reaches a charge.
+- **Server-side pricing.** `POST /api/order` accepts an optional list of product ids and quantities.
+  Amounts, status and currency in the request are ignored. The server loads the authenticated user's
+  cart, locks product rows in id order, re-reads the current prices, checks stock and computes
+  subtotal, tax and total with `BigDecimal`.
+- **Idempotent orders.** `POST /api/order` requires an `Idempotency-Key`. A retry with the same key
+  returns the original order without reserving stock again; the key is unique per user. The
+  cart is consumed when the order is created.
+- **Stock compensation.** A failed payment releases the order's stock reservation
+  (`stock_restored_at`), a payment retry reserves it again, and `POST /api/order/{id}/cancel`
+  cancels an unpaid order and releases its units. Both operations are idempotent.
+- **Stale pending orders.** There is no automatic expiry scheduler. A `PAYMENT_PENDING` order that
+  never receives a result should be cancelled through the cancel endpoint (or an operations job that
+  calls it), which restores stock; a production deployment should schedule that sweep.
+- **Server-side payment.** `POST /api/payment/{orderId}` records a payment for the order total and
+  publishes a `payment.requested` event; the Stripe charge uses that server amount, never the amount
+  sent by the browser. Stripe webhooks are also checked against the stored amount and currency.
+- **Formatting.** The storefront formats every amount with `formatCurrency` (`en-IE` locale, EUR,
+  two decimals), including the €0.50 minimum-order message. The notification service formats e-mail
+  amounts from the currency carried by the event.
+- **Tax.** `shopstack.orders.tax-rate` is a single flat rate and defaults to `0.00`; it is applied per
+  line when an order is created.
+
+## Quick start
+
+```bash
+cd development
+cp .env.example .env            # fill in the required values
+docker compose up --build
+```
+
+The storefront is served at `http://localhost`. The compose file exposes the MySQL, Kafka and Redis
+ports for local debugging, and Nginx applies rate limits to the API routes.
+
+The stack refuses to start until these secrets are set (see `development/.env.example`):
+
+| Variable | Used by |
+|---|---|
+| `MYSQL_ROOT_PASSWORD` | MySQL and every service that connects to it |
+| `JWT_SECRET` | core service (token signing) |
+| `STRIPE_API_KEY` | payment service |
+| `MAIL_USERNAME`, `MAIL_PASSWORD` | notification service |
+
+`STRIPE_WEBHOOK_SECRET` and `AUTH_COOKIE_SECURE` are optional locally; set the first to
+receive Stripe callbacks and the second to `true` when the stack is served over HTTPS.
+
+When a service is started directly with Maven (outside Compose), export `DB_USERNAME` and
+`DB_PASSWORD` as well; Compose overrides `SPRING_DATASOURCE_*` with `MYSQL_ROOT_PASSWORD`.
+
+## Local development
+
+```bash
+# infrastructure only
+cd development && docker compose up mysql kafka redis
+
+# Database credentials for direct runs (Compose sets SPRING_DATASOURCE_* itself)
+export DB_USERNAME=root
+export DB_PASSWORD='your-mysql-root-password'
+
+# core service and friends
+cd shopstack-server && mvn spring-boot:run
+cd shopstack-payment-service && mvn spring-boot:run
+cd shopstack-notification-service && mvn spring-boot:run
+
+# storefront
+cd shopstack-ui && npm ci && npm run dev
+```
+
+Java 21+ and Node 20.19+ (or 22.12+) are required. Each service owns its schema
+(`shopstack`, `shopstack_payment_service`, `shopstack_notification_service`) and applies Flyway
+migrations on start.
+
+## Container images
+
+Each module has a production Dockerfile. The Java images run as the unprivileged `shopstack` user
+(UID 1001), read `JAVA_OPTS` (G1, 75% of the container memory and exit on OOM by default) and
+healthcheck `/actuator/health`. The UI image builds the Vite bundle and serves it with Nginx on port
+8080, with a `/health` endpoint and SPA fallback; keep it behind the same origin that routes `/api/`
+to the core service:
+
+```bash
+docker build -t shopstack/shopstack-server shopstack-server
+docker build -t shopstack/shopstack-payment-service shopstack-payment-service
+docker build -t shopstack/shopstack-notification-service shopstack-notification-service
+docker build -t shopstack/shopstack-ui shopstack-ui
+```
+
+GitHub Actions builds all four images in the `images` matrix job.
+
+## Testing
+
+```bash
+# backend: 261 unit tests across the three services, with JaCoCo gates
+mvn -B verify -Pcoverage -Dit.skip=true
+
+# storefront: 58 Jest tests, coverage gates and a production build
+cd shopstack-ui && npm ci && npm run test:coverage -- --watchAll=false && npm run build
+```
+
+The backend `coverage` profile enforces line and branch thresholds per service (server 80%/60%,
+payment 65%/50%, notification 70%/40%). The UI Jest configuration enforces 65% statements/lines,
+50% functions and 40% branches. Reports are written under each `target/site/jacoco/` and
+`shopstack-ui/coverage/`.
+
+The `shopstack-it` module holds black-box integration tests built with Testcontainers (MySQL,
+Kafka and Redis) and RestAssured. They boot the real service, so they need Docker but no external
+stack:
+
+```bash
+mvn -B -pl shopstack-it -am test -Dit.skip=false
+```
+
+GitHub Actions runs the same integration command in its `integration` job; Testcontainers talks to
+the Docker daemon provided by the `ubuntu-latest` runner.
+
+## Interface
+
+| Storefront | Cart and checkout |
+|---|---|
+| ![Storefront](docs/screenshots/02-storefront.png) | ![Cart](docs/screenshots/03-cart.png) |
+
+| Seller products | Add product |
+|---|---|
+| ![Seller products](docs/screenshots/05-seller-products.png) | ![Add product](docs/screenshots/06-add-product.png) |
+
+| Sign in | Search |
+|---|---|
+| ![Sign in](docs/screenshots/01-login.png) | ![Search](docs/screenshots/07-search.png) |
+
+![Walkthrough](docs/screenshots/shopstack-flow.gif)
+
+Screenshots taken from the Compose stack with the demo catalogue.
+
+## Demo data
+
+```bash
+cd development
+docker compose up -d mysql redis kafka shopstack-server shopstack-ui nginx
+./seed/seed-demo.sh
+```
+
+The script loads six products and two accounts (`seller` and `user`, both with
+`Demo12345!`). See [development/seed](development/seed/README.md).
+
+## Observability and load
+
+Every service exposes Micrometer metrics at `/actuator/prometheus`. The monitoring
+profile adds Prometheus and Grafana:
+
+```bash
+docker compose --profile monitoring up -d prometheus grafana
+# Prometheus: http://localhost:9090
+# Grafana:    http://localhost:3000
+```
+
+```bash
+k6 run perf/shopstack-load.js
+```
+
+The script keeps 10 virtual users browsing the catalogue for 30 seconds and fails
+if p95 exceeds 500 ms or the error rate exceeds 1%. Results from the reference run
+are in [docs/performance.md](docs/performance.md).
+
+## Stripe webhooks
+
+`payment-service` exposes `POST /api/webhooks/stripe`. The endpoint verifies the
+`Stripe-Signature` header against `STRIPE_WEBHOOK_SECRET`, applies
+`payment_intent.succeeded` and `payment_intent.payment_failed` to the local payment
+and publishes the result once. A payment that already reached a final state is
+ignored, so retries from Stripe are safe.
+
+Every delivery is recorded in `stripe_webhook_events` with its raw payload and attempt
+count. An unknown payment intent (typically a webhook that arrived before the payment
+transaction committed) returns `503` with `Retry-After`, so Stripe retries instead of
+losing the event. An amount/currency mismatch returns `409` and stays in the table for
+reconciliation. Only processed, duplicate and explicitly ignored events return `200`.
+
+## Tech stack
+
+| Area | Technologies |
+|---|---|
+| Backend | Java 21, Spring Boot 3.5, Spring Security, Spring Data JPA, Flyway, Kafka, Redis, MySQL 8 |
+| Payments | Stripe Java SDK, idempotency keys, transactional outbox |
+| Frontend | React 18, TypeScript, Vite, MUI, Redux Toolkit, i18next-style dictionaries |
+| Delivery | Docker Compose, Nginx, GitHub Actions |
+
+## Repository layout
+
+```
+shopstack-server/              core API: users, products, cart, orders
+shopstack-payment-service/     Stripe payments and outbox
+shopstack-notification-service/ email notifications
+shopstack-ui/                  React storefront
+shopstack-it/                  Testcontainers integration tests
+development/                   Docker Compose, Nginx and MySQL bootstrap
+docs/adr/                      Architecture decision records
+```
+
+## Architecture decisions
+
+The decisions that shape pricing, authentication, delivery guarantees and webhooks are recorded in
+[`docs/adr/`](docs/adr/README.md).
+
+## Security notes
+
+- Passwords are hashed with BCrypt; access tokens are short-lived JWTs and refresh tokens rotate,
+  are stored as SHA-256 hashes and are grouped in families for reuse detection.
+- Every payment attempt carries an idempotency key, so retries cannot charge twice. Order creation
+  also requires an `Idempotency-Key` with a unique constraint. Stripe webhook events are stored in an
+  inbox and compared with the order amount and currency before they are applied; unknown or
+  mismatched events are persisted for reconciliation and never acknowledged with `200`.
+- The API is only exposed through Nginx, and the services bind inside the Compose network.
+- Secrets come from environment variables; the sample values in the Compose file are placeholders.
+- The production Dockerfiles run the Java services as an unprivileged user and include healthchecks.
+
+## Known limitations
+
+- `npm audit` reports two moderate advisories in `react-router` 6.x. The fix requires React Router 7,
+  a breaking major upgrade, so it was not forced. `vite` was upgraded to 7.3.8 and no high or
+  production-runtime advisory remains: `npm audit --omit=dev --audit-level=high` exits 0.
+- The €0.50 minimum order amount is a storefront guard. The API does not reject smaller orders;
+  the amount actually charged is still the server-calculated order total.
+- The access token is persisted in browser storage by Redux Persist, so an XSS bug would expose it.
+- Email uses SMTP credentials in plain environment variables.
+- There is no product search index; search runs against MySQL.
+- There is no browser end-to-end suite; UI coverage comes from Jest and Testing Library, and the
+  backend integration suite is black-box over HTTP/Kafka.
+
+## License
+
+MIT. See [LICENSE.md](LICENSE.md).
