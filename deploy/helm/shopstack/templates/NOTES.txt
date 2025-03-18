@@ -1,0 +1,21 @@
+Shopstack has been installed.
+
+1. Create the three Secrets described in values.yaml before the pods can start:
+   {{ .Values.secrets.serverExistingSecret }}
+   {{ .Values.secrets.paymentExistingSecret }}
+   {{ .Values.secrets.notificationExistingSecret }}
+
+2. Point the datasource, Kafka and Redis settings in values.yaml at your managed
+   services. This chart does not install stateful dependencies.
+
+3. The UI service is the public edge. Its Nginx proxies:
+     /api/                  -> <release>-shopstack-server:{{ .Values.server.service.port }}
+     /api/webhooks/stripe   -> <release>-shopstack-payment:{{ .Values.payment.service.port }}
+     /payment-api/          -> <release>-shopstack-payment:{{ .Values.payment.service.port }}
+
+{{- if .Values.ingress.enabled }}
+Ingress host: https://{{ .Values.ingress.host }}
+{{- end }}
+
+Flyway runs when each Java service starts. See docs/runbook.md for migrations
+and rollback.
