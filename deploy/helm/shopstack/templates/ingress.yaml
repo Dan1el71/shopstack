@@ -1,0 +1,36 @@
+{{- if .Values.ingress.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "shopstack.fullname" . }}
+  labels:
+    {{- include "shopstack.labels" . | nindent 4 }}
+  annotations:
+    # The UI Nginx routes /api/, /payment-api/ and the Stripe webhook itself,
+    # so the Ingress only needs to expose the storefront service.
+    nginx.ingress.kubernetes.io/proxy-body-size: "1m"
+    {{- with .Values.ingress.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- if .Values.ingress.tls.enabled }}
+  tls:
+    - hosts:
+        - {{ .Values.ingress.host | quote }}
+      secretName: {{ .Values.ingress.tls.secretName }}
+  {{- end }}
+  rules:
+    - host: {{ .Values.ingress.host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "shopstack.fullname" . }}-ui
+                port:
+                  name: http
+{{- end }}

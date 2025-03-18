@@ -1,0 +1,21 @@
+FROM maven:3.9-eclipse-temurin-21
+
+WORKDIR /workspace
+
+# The shared contracts module is a reactor dependency, so the build context is
+# the repository root. Install it once; service source is volume-mounted for
+# DevTools hot reload.
+COPY pom.xml .
+COPY shopstack-shared ./shopstack-shared
+RUN mvn -B -f shopstack-shared/pom.xml install -DskipTests
+
+COPY shopstack-notification-service/pom.xml shopstack-notification-service/pom.xml
+RUN mvn -B -f shopstack-notification-service/pom.xml dependency:go-offline
+
+COPY shopstack-notification-service/src shopstack-notification-service/src
+
+WORKDIR /workspace/shopstack-notification-service
+
+EXPOSE 8083
+
+CMD ["sh", "-c", "mvn -B -f /workspace/shopstack-shared/pom.xml install -DskipTests && mvn spring-boot:run -Dspring-boot.run.jvmArguments=-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=*:5005"]

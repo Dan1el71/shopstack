@@ -1,0 +1,63 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "shopstack.fullname" . }}-server
+  labels:
+    {{- include "shopstack.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+spec:
+  type: {{ .Values.server.service.type }}
+  selector:
+    {{- include "shopstack.selectorLabels" (dict "root" . "component" "server") | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.server.service.port }}
+      targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "shopstack.fullname" . }}-payment
+  labels:
+    {{- include "shopstack.labels" . | nindent 4 }}
+    app.kubernetes.io/component: payment
+spec:
+  type: {{ .Values.payment.service.type }}
+  selector:
+    {{- include "shopstack.selectorLabels" (dict "root" . "component" "payment") | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.payment.service.port }}
+      targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "shopstack.fullname" . }}-notification
+  labels:
+    {{- include "shopstack.labels" . | nindent 4 }}
+    app.kubernetes.io/component: notification
+spec:
+  type: {{ .Values.notification.service.type }}
+  selector:
+    {{- include "shopstack.selectorLabels" (dict "root" . "component" "notification") | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.notification.service.port }}
+      targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "shopstack.fullname" . }}-ui
+  labels:
+    {{- include "shopstack.labels" . | nindent 4 }}
+    app.kubernetes.io/component: ui
+spec:
+  type: {{ .Values.ui.service.type }}
+  selector:
+    {{- include "shopstack.selectorLabels" (dict "root" . "component" "ui") | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.ui.service.port }}
+      targetPort: http
