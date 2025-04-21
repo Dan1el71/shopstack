@@ -1,0 +1,105 @@
+# Alert rules for the checkout, payment and outbox paths.
+#
+# Prometheus evaluates these rules and exposes them at /alerts; without an
+# Alertmanager they are visible in the Prometheus UI but are not delivered.
+# Wire `alerting.alertmanagers` when a receiver exists.
+groups:
+  - name: shopstack-checkout
+    rules:
+      - alert: CheckoutServerErrorRate
+        expr: |
+          (
+            sum(rate(http_server_requests_seconds_count{uri="/api/order",status=~"5.."}[5m]))
+            /
+            clamp_min(sum(rate(http_server_requests_seconds_count{uri="/api/order"}[5m])), 0.001)
+          ) > 0.02
+        for: 10m
+        labels:
+          severity: critical
+          service: shopstack-server
+        annotations:
+          summary: "Checkout is failing for more than 2% of requests"
+          description: "POST /api/order has returned 5xx for 10 minutes. Check the database, Kafka and the outbox backlog."
+
+      - alert: CheckoutLatencyHigh
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le) (rate(http_server_requests_seconds_bucket{uri="/api/order"}[5m]))
+          ) > 1.5
+        for: 10m
+        labels:
+          severity: warning
+          service: shopstack-server
+        annotations:
+          summary: "Checkout p95 latency is above 1.5s"
+          description: "Order creation is slower than the documented target; inspect database locks and product row contention."
+
+  - name: shopstack-payments
+    rules:
+      - alert: PaymentServerErrorRate
+        expr: |
+          (
+            sum(rate(http_server_requests_seconds_count{uri=~"/api/payment/.*",status=~"5.."}[5m]))
+            /
+            clamp_min(sum(rate(http_server_requests_seconds_count{uri=~"/api/payment/.*"}[5m])), 0.001)
+          ) > 0.02
+        for: 10m
+        labels:
+          severity: critical
+          service: shopstack-server
+        annotations:
+          summary: "Payment requests are failing for more than 2% of calls"
+          description: "Payment initiation or status endpoints returned 5xx. Check Stripe connectivity, the payment outbox and payment-service logs."
+
+      - alert: PaymentServiceDown
+        expr: up{job="shopstack-payment-service"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          service: shopstack-payment-service
+        annotations:
+          summary: "payment-service is not being scraped"
+          description: "Prometheus cannot reach payment-service. Check the container and its health endpoint."
+
+      - alert: KafkaConsumerLagHigh
+        expr: |
+          max by (job) (kafka_consumer_fetch_manager_records_lag_max{job=~"shopstack-.*"}) > 1000
+        for: 10m
+        labels:
+          severity: warning
+          service: kafka
+        annotations:
+          summary: "Kafka consumer lag is above 1000 records"
+          description: "A consumer is falling behind. Payment results or notifications will be delayed."
+
+  - name: shopstack-outbox
+    rules:
+      - alert: OutboxBacklogGrowing
+        expr: sum by (job) (shopstack_outbox_pending_events) > 100
+        for: 5m
+        labels:
+          severity: critical
+          service: outbox
+        annotations:
+          summary: "Outbox backlog is above 100 events"
+          description: "Events are not reaching Kafka. Inspect the publisher logs and the broker."
+
+      - alert: OutboxDeliveryStalled
+        expr: sum by (job) (shopstack_outbox_oldest_pending_seconds) > 300
+        for: 5m
+        labels:
+          severity: critical
+          service: outbox
+        annotations:
+          summary: "The oldest outbox event is older than 5 minutes"
+          description: "A pending event has not been published for 5 minutes. Check Kafka, the claim query and the outbox publisher."
+
+      - alert: OutboxRetryBurst
+        expr: sum by (job) (shopstack_outbox_ready_events) > 50
+        for: 5m
+        labels:
+          severity: warning
+          service: outbox
+        annotations:
+          summary: "More than 50 outbox events are ready and not published"
+          description: "The publisher is not draining ready events; verify the scheduler and database connectivity."
