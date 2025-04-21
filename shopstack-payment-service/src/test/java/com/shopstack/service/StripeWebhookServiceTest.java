@@ -1,0 +1,138 @@
+package com.shopstack.service;
+
+import com.shopstack.inbox.InboxEventRepository;
+import com.shopstack.kafka.PaymentResultProducer;
+import com.shopstack.model.Payment;
+import com.shopstack.repository.PaymentRepository;
+import com.shopstack.utils.PaymentStatus;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+import java.math.BigDecimal;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+@ExtendWith(MockitoExtension.class)
+class StripeWebhookServiceTest {
+
+    @Mock
+    private PaymentRepository paymentRepository;
+
+    @Mock
+    private PaymentResultProducer paymentResultProducer;
+
+    @Mock
+    private InboxEventRepository inboxEventRepository;
+
+    private StripeWebhookService service;
+    private Payment payment;
+
+    @BeforeEach
+    void setUp() {
+        service = new StripeWebhookService(paymentRepository, paymentResultProducer, inboxEventRepository);
+        payment = new Payment();
+        payment.setPaymentId(7L);
+        payment.setOrderId(11L);
+        payment.setStripePaymentId("pi_123");
+        payment.setAmount(new BigDecimal("49.99"));
+        payment.setCurrency("EUR");
+    }
+
+    @Test
+    void succeededEventMarksPaymentAndPublishes() {
+        when(paymentRepository.findByStripePaymentId("pi_123")).thenReturn(Optional.of(payment));
+
+        var outcome = service.handle("evt_1", "payment_intent.succeeded", "pi_123",
+                4999L, "eur", null);
+
+        assertEquals(StripeWebhookService.Outcome.PROCESSED, outcome);
+        assertEquals(PaymentStatus.SUCCEEDED, payment.getStatus());
+        verify(inboxEventRepository).saveAndFlush(any());
+        verify(paymentResultProducer).sendSucceeded(11L, 7L);
+    }
+
+    @Test
+    void failedEventMarksPaymentAndPublishesTheReason() {
+        when(paymentRepository.findByStripePaymentId("pi_123")).thenReturn(Optional.of(payment));
+
+        var outcome = service.handle("evt_2", "payment_intent.payment_failed", "pi_123",
+                4999L, "EUR", "card declined");
+
+        assertEquals(StripeWebhookService.Outcome.PROCESSED, outcome);
+        assertEquals(PaymentStatus.FAILED, payment.getStatus());
+        verify(paymentResultProducer).sendFailed(11L, 7L, "card declined");
+    }
+
+    @Test
+    void replayedEventIsIgnoredByTheInbox() {
+        when(inboxEventRepository.existsById("stripe:evt_3")).thenReturn(true);
+
+        var outcome = service.handle("evt_3", "payment_intent.succeeded", "pi_123",
+                4999L, "EUR", null);
+
+        assertEquals(StripeWebhookService.Outcome.DUPLICATE, outcome);
+        verifyNoInteractions(paymentRepository, paymentResultProducer);
+    }
+
+    @Test
+    void amountOrCurrencyMismatchIsRejected() {
+        when(paymentRepository.findByStripePaymentId("pi_123")).thenReturn(Optional.of(payment));
+
+        var wrongAmount = service.handle("evt_4", "payment_intent.succeeded", "pi_123",
+                100L, "EUR", null);
+        var wrongCurrency = service.handle("evt_5", "payment_intent.succeeded", "pi_123",
+                4999L, "USD", null);
+
+        assertEquals(StripeWebhookService.Outcome.MISMATCH, wrongAmount);
+        assertEquals(StripeWebhookService.Outcome.MISMATCH, wrongCurrency);
+        assertNull(payment.getStatus());
+        verify(inboxEventRepository, never()).saveAndFlush(any());
+        verifyNoInteractions(paymentResultProducer);
+    }
+
+    @Test
+    void alreadyFinalPaymentIsNotPublishedTwice() {
+        payment.setStatus(PaymentStatus.SUCCEEDED);
+        when(paymentRepository.findByStripePaymentId("pi_123")).thenReturn(Optional.of(payment));
+
+        var outcome = service.handle("evt_6", "payment_intent.succeeded", "pi_123",
+                4999L, "EUR", null);
+
+        assertEquals(StripeWebhookService.Outcome.DUPLICATE, outcome);
+        verifyNoInteractions(paymentResultProducer);
+    }
+
+    @Test
+    void unknownPaymentIsIgnored() {
+        when(paymentRepository.findByStripePaymentId("pi_missing")).thenReturn(Optional.empty());
+
+        var outcome = service.handle("evt_7", "payment_intent.succeeded", "pi_missing",
+                4999L, "EUR", null);
+
+        assertEquals(StripeWebhookService.Outcome.UNKNOWN_PAYMENT, outcome);
+        verifyNoInteractions(paymentResultProducer);
+    }
+
+    @Test
+    void nonPaymentEventIsIgnored() {
+        when(paymentRepository.findByStripePaymentId("pi_123")).thenReturn(Optional.of(payment));
+
+        var outcome = service.handle("evt_8", "customer.created", "pi_123",
+                null, null, null);
+
+        assertEquals(StripeWebhookService.Outcome.IGNORED, outcome);
+        verify(inboxEventRepository).saveAndFlush(any());
+        verify(paymentResultProducer, never()).sendSucceeded(any(), any());
+    }
+}
