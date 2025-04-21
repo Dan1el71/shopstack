@@ -1,0 +1,24 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+# Checkout, payment and outbox alerts. They are visible at /alerts in the
+# Prometheus UI; an Alertmanager is not part of this local stack.
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+scrape_configs:
+  - job_name: shopstack-server
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["shopstack-server:8081"]
+
+  - job_name: shopstack-payment-service
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["payment-service:8082"]
+
+  - job_name: shopstack-notification-service
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["notification-service:8083"]
