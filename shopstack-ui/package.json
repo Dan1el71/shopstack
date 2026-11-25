@@ -48,7 +48,7 @@
     "@vitejs/plugin-react": "^4.7.0",
     "jest": "^29.7.0",
     "jest-environment-jsdom": "^29.7.0",
-    "jest-fetch-mock": "^3.0.3",
+    "jest-fetch-mock": "^4.2.0",
     "sass": "^1.108.2",
     "terser": "^5.51.2",
     "ts-jest": "^29.4.15",
