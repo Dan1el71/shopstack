@@ -10,7 +10,7 @@ COPY shopstack-notification-service ./shopstack-notification-service
 RUN mvn -B -f shopstack-shared/pom.xml install -DskipTests \
     && mvn -B -f shopstack-notification-service/pom.xml package -DskipTests
 
-FROM eclipse-temurin:21-jre
+FROM eclipse-temurin:25-jre
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl \
