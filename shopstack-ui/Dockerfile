@@ -19,7 +19,7 @@ ENV VITE_STRIPE_PUBLISHABLE_KEY=$VITE_STRIPE_PUBLISHABLE_KEY
 
 RUN npm run build
 
-FROM nginx:1.27-alpine
+FROM nginx:1.29-alpine
 
 # The official entrypoint renders the template with envsubst at container start.
 # Defaults match the Compose network; Helm overrides them with the release's
