@@ -10,7 +10,7 @@ COPY shopstack-payment-service ./shopstack-payment-service
 RUN mvn -B -f shopstack-shared/pom.xml install -DskipTests \
     && mvn -B -f shopstack-payment-service/pom.xml package -DskipTests
 
-FROM eclipse-temurin:21-jre
+FROM eclipse-temurin:25-jre
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl \
