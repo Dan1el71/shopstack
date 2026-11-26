@@ -25,7 +25,7 @@ jobs:
         run: mvn -B verify -Pcoverage -Dit.skip=true
       - name: Upload JaCoCo reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: jacoco-reports
           path: |
@@ -60,7 +60,7 @@ jobs:
         run: mvn -B -pl shopstack-it -am test -Dit.skip=false
       - name: Upload integration test reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: integration-test-reports
           path: shopstack-it/target/surefire-reports/
@@ -94,7 +94,7 @@ jobs:
         run: npm audit --json > npm-audit.json
       - name: Upload UI coverage and audit report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ui-coverage-and-audit
           path: |
