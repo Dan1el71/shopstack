@@ -92,7 +92,7 @@
         <dependency>
             <groupId>com.stripe</groupId>
             <artifactId>stripe-java</artifactId>
-            <version>31.1.0</version>
+            <version>34.2.0</version>
             <scope>compile</scope>
         </dependency>
         <dependency>
