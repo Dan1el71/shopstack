@@ -18,7 +18,7 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <testcontainers.version>1.20.4</testcontainers.version>
         <rest-assured.version>5.4.0</rest-assured.version>
-        <surefire.version>3.2.5</surefire.version>
+        <surefire.version>3.6.1</surefire.version>
         <!--
             The root reactor runs this module too. The backend job sets -Dit.skip=true so the
             container-backed suite only runs in the dedicated integration job (or locally).
