@@ -10,7 +10,7 @@ COPY shopstack-server ./shopstack-server
 RUN mvn -B -f shopstack-shared/pom.xml install -DskipTests \
     && mvn -B -f shopstack-server/pom.xml package -DskipTests
 
-FROM eclipse-temurin:21-jre
+FROM eclipse-temurin:24-jre
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl \
